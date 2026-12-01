@@ -13,8 +13,8 @@
 // ────────────────────────────────────────────────────────────────────────────
 // ПОДКЛЮЧИТЕ СВОЙ ВАРИАНТ ЗДЕСЬ (замените одну строку).
 // ────────────────────────────────────────────────────────────────────────────
-#include "variant_roi.hpp"
-// #include "variant_mine.hpp"
+// #include "variant_roi.hpp"
+#include "variant_mine.hpp"
 
 namespace Individual {
     using namespace std;
@@ -32,6 +32,9 @@ namespace Individual {
 
             string err = TaskVariant::validate(in);
             if (!err.empty()) {
+                // [FIX] Ошибка валидации фиксируется в журнале (для счётчика
+                // failed_validations), расчёт не выполняется.
+                write_log("VALIDATION", "calc-individual (" + name + "): " + err);
                 JObj o; o.str("error", err);
                 res.status = 400;
                 res.set_content(o.str(), "application/json");
@@ -61,9 +64,12 @@ namespace Individual {
 
             JArr arr;
             for (auto& r : db_all(
+                // [FIX] Раньше выдавались и записи демо-модуля /works/calc.
+                // Теперь отбираются только записи варианта (по ключу результата).
                 "SELECT id,datetime,input_json,result_json FROM works "
-                "WHERE user_id=" + to_string(uid) +
-                " ORDER BY id DESC LIMIT " + to_string(limit) + ";")) {
+                "WHERE user_id=? AND result_json LIKE ? "
+                "ORDER BY id DESC LIMIT " + to_string(limit) + ";",
+                {to_string(uid), string("%\"") + TaskVariant::RESULT_KEY + "\"%"})) {
                 JObj o;
                 o.int_("id", stoll(r[0]));
                 o.str("datetime", r[1]);
@@ -72,6 +78,35 @@ namespace Individual {
                 arr.add(o.str());
             }
             res.set_content(arr.str(), "application/json");
+        });
+
+        // ─── GET /admin/run-tests-individual (добавлен) ─────────────────────
+        // Блок из 20 автотестов модуля варианта. Доступ — admin и owner.
+        svr.Get("/api/v1.1/admin/run-tests-individual", [](const Request& req, Response& res) {
+            string role, name;
+            if (!Auth::auth(req, role, name)) { Auth::deny(res, 401); return; }
+            if (!Auth::admin(role))           { Auth::deny(res, 403); return; }
+
+            auto tests = TaskVariant::run_tests();
+            int passed = 0;
+            JArr cases;
+            for (size_t i = 0; i < tests.size(); ++i) {
+                if (tests[i].second) passed++;
+                JObj o;
+                o.int_("tc_id", (long long)(i + 1));
+                o.str("name", tests[i].first);
+                o.str("status", tests[i].second ? "PASSED" : "FAILED");
+                cases.add(o.str());
+            }
+            int total = (int)tests.size();
+            JObj rep;
+            rep.str("module", "Variant 10: Future Value Processor");
+            rep.str("status", passed == total ? "success" : "failed");
+            rep.int_("total_tests", total);
+            rep.int_("passed", passed);
+            rep.int_("failed", total - passed);
+            rep.raw("test_cases", cases.str());
+            res.set_content(rep.str(), "application/json");
         });
     }
 }
