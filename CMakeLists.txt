@@ -28,5 +28,11 @@ if(WIN32)
 else()
     # Linux / macOS: системная SQLite
     find_package(SQLite3 REQUIRED)
-    target_link_libraries(rest_server PRIVATE SQLite3::SQLite3)
+    # [FIX] В CMake < 4.1 модуль FindSQLite3 создаёт цель SQLite::SQLite3,
+    # имя SQLite3::SQLite3 появилось только в CMake 4.1.
+    if(TARGET SQLite3::SQLite3)
+        target_link_libraries(rest_server PRIVATE SQLite3::SQLite3)
+    else()
+        target_link_libraries(rest_server PRIVATE SQLite::SQLite3)
+    endif()
 endif()
