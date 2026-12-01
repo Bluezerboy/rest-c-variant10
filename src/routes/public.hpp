@@ -36,8 +36,11 @@ namespace Public {
             JObj o;
             o.int_("total_accounts",          count("SELECT COUNT(*) FROM users;"));
             o.int_("successful_calculations", count("SELECT COUNT(*) FROM works;"));
+            // [FIX] В works пишутся только успешные расчёты, поэтому прежний
+            // запрос (result_json LIKE '%error%') всегда давал 0.
+            // Ошибки валидации теперь фиксируются в logs со статусом VALIDATION.
             o.int_("failed_validations",
-                   count("SELECT COUNT(*) FROM works WHERE result_json LIKE '%error%';"));
+                   count("SELECT COUNT(*) FROM logs WHERE status='VALIDATION';"));
             res.set_content(o.str(), "application/json");
         });
 
@@ -68,10 +71,9 @@ namespace Public {
         // ─── 3. Логи (только admin/owner) ───────────────────────────────────
         svr.Get("/api/v1.1/admin/stats", [](const Request& req, Response& res) {
             string role, name;
-            if (!Auth::auth(req, role, name) || !Auth::admin(role)) {
-                res.status = 403;
-                return;
-            }
+            // [FIX] Без токена — 401 (раньше 403), нет прав — 403 с текстом.
+            if (!Auth::auth(req, role, name)) { Auth::deny(res, 401); return; }
+            if (!Auth::admin(role))           { Auth::deny(res, 403); return; }
 
             JArr arr;
             for (auto& r : db_all(
@@ -90,8 +92,8 @@ namespace Public {
         // ─── 4. Самотестирование ────────────────────────────────────────────
         svr.Get("/api/v1.1/admin/run-tests", [](const Request& req, Response& res) {
             string role, name;
-            if (!Auth::auth(req, role, name)) { res.status = 401; return; }
-            if (!Auth::admin(role))           { res.status = 403; return; }
+            if (!Auth::auth(req, role, name)) { Auth::deny(res, 401); return; }
+            if (!Auth::admin(role))           { Auth::deny(res, 403); return; }
 
             vector<double> v = {15, 25, 35};
             double mean = accumulate(v.begin(), v.end(), 0.0) / v.size();

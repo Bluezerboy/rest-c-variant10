@@ -32,10 +32,19 @@ int main() {
     svr.set_logger([](const httplib::Request& req, const httplib::Response& res) {
         std::cout << "[" << req.method << "] " << req.path
                   << " -> " << res.status << std::endl;
+        // [FIX] README обещает запись КАЖДОГО запроса в таблицу logs,
+        // но раньше туда попадали только отдельные события.
+        if (req.method != "OPTIONS")
+            write_log(res.status < 400 ? "REQUEST" : "REQUEST_ERROR",
+                      req.method + " " + req.path + " -> " + std::to_string(res.status));
     });
 
     // ---- 5. Единый формат ошибок ----
     svr.set_error_handler([](const httplib::Request& req, httplib::Response& res) {
+        // [FIX] Раньше тело ЛЮБОГО ответа 4xx/5xx заменялось на "Request failed",
+        // и текст ошибки ({"error": "..."}) терялся (нарушение п. 4.3 ТЗ).
+        // Теперь общее тело формируется, только если обработчик ничего не записал.
+        if (!res.body.empty()) return;
         JObj o;
         o.int_("status", res.status);
         o.str("error", "Request failed");

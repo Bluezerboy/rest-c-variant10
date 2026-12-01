@@ -61,6 +61,28 @@ namespace Auth {
         return r == "admin" || r == "owner";
     }
 
+    // [FIX] Текст ответа 403 по политике ИБ.
+    inline const char* FORBIDDEN_MSG =
+        "Вам недоступен текущий раздел в соответствии с политикой ИБ";
+
+    inline void deny(Response& res, int status) {
+        JObj o;
+        o.str("error", status == 401 ? "Unauthorized: token required"
+                                     : FORBIDDEN_MSG);
+        res.status = status;
+        res.set_content(o.str(), "application/json");
+    }
+
+    // [FIX] Проверка права управлять чужой учётной записью (п. 3.4 ТЗ):
+    //   owner — всеми; admin — собой и группой user; user — только собой.
+    inline bool can_manage(const string& actor_role, const string& actor_name,
+                           const string& target_name, const string& target_role) {
+        if (actor_name == target_name) return true;
+        if (actor_role == "owner")     return true;
+        if (actor_role == "admin")     return target_role == "user";
+        return false;
+    }
+
     inline void init_routes(Server& svr) {
 
         // ─── 1. Регистрация ─────────────────────────────────────────────────
@@ -153,7 +175,9 @@ namespace Auth {
         // ─── 5. Список пользователей (admin/owner) ──────────────────────────
         svr.Get("/api/v1.1/auth/users", [](const Request& req, Response& res) {
             string role, name;
-            if (!auth(req, role, name) || !admin(role)) { res.status = 403; return; }
+            // [FIX] Без токена — 401 (раньше 403), нет прав — 403 с текстом.
+            if (!auth(req, role, name)) { deny(res, 401); return; }
+            if (!admin(role))           { deny(res, 403); return; }
 
             JArr arr;
             for (auto& r : db_all("SELECT id,username,role FROM users;")) {
@@ -175,9 +199,15 @@ namespace Auth {
             if (target.empty()) target = name;
             string np = jget(req.body, "new_password");
 
+            // [FIX] Проверяем существование цели (раньше для "ghost" ответ был 200)
+            // и права по п. 3.4 ТЗ (раньше admin менял пароль owner1 и других admin).
+            auto t = db_row("SELECT role FROM users WHERE username=?;", {target});
+
             JObj o;
-            if (target != name && !admin(role)) {
-                res.status = 403; o.str("error", "Forbidden");
+            if (t.empty()) {
+                res.status = 404; o.str("error", "User not found");
+            } else if (!can_manage(role, name, target, t[0])) {
+                res.status = 403; o.str("error", FORBIDDEN_MSG);
             } else if (np.size() < 4) {
                 res.status = 400; o.str("error", "Password too short");
             } else if (db_run("UPDATE users SET password=? WHERE username=?;",
@@ -191,12 +221,14 @@ namespace Auth {
         });
 
         // ─── 7. Удаление пользователя (admin/owner) ─────────────────────────
-                // ─── 7. Удаление пользователя (admin/owner) ─────────────────────────
         svr.Delete("/api/v1.1/auth/users", [](const Request& req, Response& res) {
             string role, name;
-            if (!auth(req, role, name) || !admin(role)) { res.status = 403; return; }
+            // [FIX] Без токена — 401, нет прав — 403.
+            if (!auth(req, role, name)) { deny(res, 401); return; }
+            if (!admin(role))           { deny(res, 403); return; }
 
             string target = jget(req.body, "username");
+            auto t = db_row("SELECT role FROM users WHERE username=?;", {target});
 
             JObj o;
             // Защита от удаления владельца и пустого имени.
@@ -205,11 +237,20 @@ namespace Auth {
                 o.str("error", "Invalid target");
             }
             // Проверяем, что пользователь существует, ДО удаления.
-            else if (db_row("SELECT id FROM users WHERE username=?;", {target}).empty()) {
+            else if (t.empty()) {
                 res.status = 404;
                 o.str("error", "User not found");
             }
-            else if (db_run("DELETE FROM users WHERE username=?;", {target})) {
+            // [FIX] admin удалял других admin и owner (кроме owner1).
+            else if (!can_manage(role, name, target, t[0])) {
+                res.status = 403;
+                o.str("error", FORBIDDEN_MSG);
+            }
+            else if (// [FIX] Сначала завершаем сессии пользователя, иначе его токен
+                     // остаётся в таблице sessions после удаления учётной записи.
+                     db_run("DELETE FROM sessions WHERE user_id="
+                            "(SELECT id FROM users WHERE username=?);", {target}) &&
+                     db_run("DELETE FROM users WHERE username=?;", {target})) {
                 write_log("SUCCESS", "User deleted: " + target);
                 o.str("status", "User deleted");
             }
